@@ -26,7 +26,7 @@ def test_handlers_reject_unknown_topic(store):
 def test_commands_registered_and_restricted(store):
     bot = NotifyBot(store, [], [])
     cmds = {c.name: c for c in bot.tree.get_commands()}
-    assert set(cmds) == {"ping", "subscribe", "unsubscribe", "status"}
+    assert set(cmds) == {"ping", "help", "language", "subscribe", "unsubscribe", "status"}
     for n in ("subscribe", "unsubscribe"):
         assert cmds[n].guild_only is True
         assert cmds[n].default_permissions.manage_guild is True
@@ -80,3 +80,18 @@ def test_webhook_requires_content_and_valid_url():
         send_webhook(URL, None)
     with pytest.raises(ValueError):
         send_webhook("https://example.com/x", "hi")
+
+
+def test_handlers_english_and_fallback(store):
+    assert "Subscribed" in handlers.subscribe(store, 10, "daily", "en")
+    assert "no subscriptions" in handlers.status(store, 11, "en")
+    assert "Unknown topic" in handlers.subscribe(store, 10, "x", "en")
+    assert "已訂閱過" in handlers.subscribe(store, 10, "daily", "zh_TW")
+    assert "/subscribe" in handlers.help_text("en") and "/subscribe" in handlers.help_text()
+
+
+def test_set_language_and_auto_off(store):
+    from common import I18n
+    assert "English" in handlers.set_language(I18n(), store, 1, "en")
+    assert I18n().resolve(store, "discord", 1, None, "zh-TW") == "en"
+    assert "固定使用中文" in handlers.set_language(I18n("zh_TW", False), store, 2, "en")

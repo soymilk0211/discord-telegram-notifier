@@ -7,10 +7,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
-from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes
+from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 from common import (
-    PageMonitor, SubscriptionStore, dispatch_due_posts, get_env, load_env, load_jobs,
+    I18n, LLMConfig, LLMFallback, PageMonitor, SubscriptionStore, dispatch_due_posts, get_env, load_env, load_jobs,
     parse_int_set, run_monitors,
 )
 
@@ -19,14 +19,17 @@ from . import handlers as h
 log = logging.getLogger(__name__)
 
 
-def build_application(token: str, store: SubscriptionStore, admin_chat_ids=frozenset(), posts=(), monitors=()) -> Application:
+def build_application(token: str, store: SubscriptionStore, admin_chat_ids=frozenset(), posts=(), monitors=(),
+                      i18n: I18n | None = None, llm: LLMFallback | None = None) -> Application:
     app = Application.builder().token(token).build()
     app.bot_data.update(store=store, admin_chat_ids=frozenset(admin_chat_ids), posts=list(posts), monitors=list(monitors))
-    app.bot_data["monitor"] = PageMonitor(store)
+    app.bot_data.update(monitor=PageMonitor(store), i18n=i18n or I18n(), llm=llm)
     for name, fn in (("start", h.start), ("help", h.help_cmd), ("subscribe", h.subscribe),
-                     ("status", h.status), ("stats", h.stats), ("broadcast", h.broadcast)):
+                     ("status", h.status), ("language", h.language), ("stats", h.stats), ("broadcast", h.broadcast)):
         app.add_handler(CommandHandler(name, fn))
     app.add_handler(CallbackQueryHandler(h.on_toggle, pattern=r"^sub:"))
+    app.add_handler(CallbackQueryHandler(h.on_menu, pattern=r"^cmd:"))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & filters.ChatType.PRIVATE, h.on_text))
     app.job_queue.run_repeating(post_job, interval=60, first=5, name="posts")
     if monitors:
         app.job_queue.run_repeating(monitor_job, interval=300, first=10, name="monitors")
@@ -64,8 +67,11 @@ def main() -> None:
         raise SystemExit("請先設定 TELEGRAM_BOT_TOKEN（見 .env.example）")
     jobs = Path(get_env("BOT_JOBS_FILE", "jobs.json"))
     posts, monitors = load_jobs(jobs) if jobs.is_file() else ([], [])
+    llm_cfg = LLMConfig.from_env()
+    llm_cfg.check()
     app = build_application(token, SubscriptionStore(get_env("BOT_DB_PATH", "./data/bots.db")),
-                            parse_int_set(get_env("TELEGRAM_ADMIN_CHAT_IDS")), posts, monitors)
+                            parse_int_set(get_env("TELEGRAM_ADMIN_CHAT_IDS")), posts, monitors,
+                            I18n.from_env(), LLMFallback(llm_cfg) if llm_cfg.enabled else None)
     run(app, get_env("TELEGRAM_MODE", "polling"), webhook_url=get_env("TELEGRAM_WEBHOOK_URL"),
         listen=get_env("TELEGRAM_WEBHOOK_LISTEN", "0.0.0.0"), port=int(get_env("TELEGRAM_WEBHOOK_PORT", "8443")),
         secret=get_env("TELEGRAM_WEBHOOK_SECRET"))

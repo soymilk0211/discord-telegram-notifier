@@ -11,9 +11,11 @@ from discord import app_commands
 from discord.ext import tasks
 
 from common import (
-    DEFAULT_TOPICS, PageMonitor, SubscriptionStore, dispatch_due_posts, get_env,
+    DEFAULT_TOPICS, I18n, PageMonitor, SubscriptionStore, dispatch_due_posts, get_env,
     load_env, load_jobs, run_monitors,
 )
+
+from common.i18n import SUPPORTED, t
 
 from . import handlers
 
@@ -22,9 +24,11 @@ _CHOICES = [app_commands.Choice(name=t, value=t) for t in DEFAULT_TOPICS]
 
 
 class NotifyBot(discord.Client):
-    def __init__(self, store: SubscriptionStore, posts, monitors, guild_id: int | None = None):
+    def __init__(self, store: SubscriptionStore, posts, monitors, guild_id: int | None = None,
+                 i18n: I18n | None = None):
         super().__init__(intents=discord.Intents.default())
         self.store, self.posts, self.monitors, self.guild_id = store, posts, monitors, guild_id
+        self.i18n = i18n or I18n()
         self.page_monitor = PageMonitor(store)
         self.tree = app_commands.CommandTree(self)
         self._register()
@@ -36,28 +40,44 @@ class NotifyBot(discord.Client):
 
     def _register(self) -> None:
         # 訂閱／取消訂閱限「管理伺服器」權限（預設值，伺服器管理員可在整合設定調整），且只能在伺服器頻道用
+        # 指令說明用預設語言；回覆語言依使用者（偏好 > Discord 語系 > 預設）。slash command 不讀訊息內容，
+        # 所以 Discord 沒有「看不懂」的情況，也不使用 LLM 備援。
+        d = self.i18n.default_lang
 
-        @self.tree.command(name="ping", description="確認 bot 是否在線")
+        def lang(i: discord.Interaction) -> str:
+            return self.i18n.resolve(self.store, handlers.PLATFORM, i.user.id, None, str(i.locale))
+
+        @self.tree.command(name="ping", description=t(d, "dc.cmd.ping"))
         async def ping(i: discord.Interaction):
-            await i.response.send_message(handlers.ping(), ephemeral=True)
+            await i.response.send_message(handlers.ping(lang(i)), ephemeral=True)
+
+        @self.tree.command(name="help", description=t(d, "dc.cmd.help"))
+        async def help_(i: discord.Interaction):
+            await i.response.send_message(handlers.help_text(lang(i)), ephemeral=True)
+
+        @self.tree.command(name="language", description=t(d, "dc.cmd.language"))
+        @app_commands.choices(language=[app_commands.Choice(name=t(d, f"lang.name.{c}"), value=c) for c in SUPPORTED])
+        async def language(i: discord.Interaction, language: str):
+            await i.response.send_message(
+                handlers.set_language(self.i18n, self.store, i.user.id, language), ephemeral=True)
 
         @app_commands.guild_only()
         @app_commands.default_permissions(manage_guild=True)
-        @self.tree.command(name="subscribe", description="本頻道訂閱通知主題")
+        @self.tree.command(name="subscribe", description=t(d, "dc.cmd.subscribe"))
         @app_commands.choices(topic=_CHOICES)
         async def subscribe(i: discord.Interaction, topic: str):
-            await i.response.send_message(handlers.subscribe(self.store, i.channel_id, topic), ephemeral=True)
+            await i.response.send_message(handlers.subscribe(self.store, i.channel_id, topic, lang(i)), ephemeral=True)
 
         @app_commands.guild_only()
         @app_commands.default_permissions(manage_guild=True)
-        @self.tree.command(name="unsubscribe", description="本頻道取消訂閱")
+        @self.tree.command(name="unsubscribe", description=t(d, "dc.cmd.unsubscribe"))
         @app_commands.choices(topic=_CHOICES)
         async def unsubscribe(i: discord.Interaction, topic: str):
-            await i.response.send_message(handlers.unsubscribe(self.store, i.channel_id, topic), ephemeral=True)
+            await i.response.send_message(handlers.unsubscribe(self.store, i.channel_id, topic, lang(i)), ephemeral=True)
 
-        @self.tree.command(name="status", description="查看本頻道訂閱狀態")
+        @self.tree.command(name="status", description=t(d, "dc.cmd.status"))
         async def status(i: discord.Interaction):
-            await i.response.send_message(handlers.status(self.store, i.channel_id), ephemeral=True)
+            await i.response.send_message(handlers.status(self.store, i.channel_id, lang(i)), ephemeral=True)
 
     async def setup_hook(self) -> None:
         if self.guild_id:  # 指定測試伺服器：指令同步立即生效
@@ -93,7 +113,7 @@ def main() -> None:
     posts, monitors = load_jobs(get_env("BOT_JOBS_FILE", "jobs.json")) if _exists() else ([], [])
     store = SubscriptionStore(get_env("BOT_DB_PATH", "./data/bots.db"))
     gid = get_env("DISCORD_GUILD_ID")
-    NotifyBot(store, posts, monitors, int(gid) if gid else None).run(token)
+    NotifyBot(store, posts, monitors, int(gid) if gid else None, I18n.from_env()).run(token)
 
 
 def _exists() -> bool:

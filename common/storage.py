@@ -107,6 +107,18 @@ class SubscriptionStore:
                     )
                     """
                 )
+                # 每位使用者的語言偏好；explicit=1 表示使用者自己切換過（自動偵測不會覆蓋）
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS user_prefs (
+                        platform TEXT NOT NULL,
+                        user_id TEXT NOT NULL,
+                        lang TEXT NOT NULL,
+                        explicit INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY (platform, user_id)
+                    )
+                    """
+                )
                 # 排程貼文的「上次送出時間」，重啟後才不會重複發每日公告
                 conn.execute(
                     """
@@ -369,6 +381,30 @@ class SubscriptionStore:
                     ON CONFLICT(post_id) DO UPDATE SET last_sent_at = excluded.last_sent_at
                     """,
                     (post_id, when.isoformat()),
+                )
+        finally:
+            self._release(conn)
+
+    def get_lang_pref(self, platform: str, user_id: str | int) -> tuple[str, bool] | None:
+        """回傳 (lang, explicit)；沒有紀錄回 None。"""
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT lang, explicit FROM user_prefs WHERE platform = ? AND user_id = ?",
+                (platform, str(user_id)),
+            ).fetchone()
+        finally:
+            self._release(conn)
+        return (row["lang"], bool(row["explicit"])) if row else None
+
+    def set_lang_pref(self, platform: str, user_id: str | int, lang: str, explicit: bool) -> None:
+        conn = self._connect()
+        try:
+            with conn:
+                conn.execute(
+                    "INSERT INTO user_prefs (platform, user_id, lang, explicit) VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(platform, user_id) DO UPDATE SET lang = excluded.lang, explicit = excluded.explicit",
+                    (platform, str(user_id), lang, int(explicit)),
                 )
         finally:
             self._release(conn)

@@ -1,7 +1,7 @@
 == 1. 訂閱（Discord 頻道 1001 / Telegram chat 2002，皆虛構）
    已訂閱「price-alert」
    已訂閱「daily」
-   [DISCORD] 目標 1001 目前訂閱主題：price-alert, daily（共 2 項）
+   [DISCORD] 目標 1001 目前訂閱主題：price-alert、daily（共 2 項）
 == 2. 排程公告（每日 09:00，台北時間）
   --> 送到 1001:
       [公告] 每日公告

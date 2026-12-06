@@ -111,3 +111,86 @@ def test_run_webhook_passes_secret(store, monkeypatch):
     monkeypatch.setattr(tapp.Application, "run_webhook", lambda self, **kw: called.update(kw))
     tapp.run(app, "webhook", webhook_url="https://bot.example.com/tg/hook", secret="s3cret", port=8443)
     assert called["secret_token"] == "s3cret" and called["url_path"] == "tg/hook"
+
+
+# ---- 雙語 ----
+def make_text(store, text, chat_id=5, data=None, **bot_data):
+    msg = NS(reply_text=AsyncMock(), text=text)
+    q = NS(data=data, answer=AsyncMock(), edit_message_reply_markup=AsyncMock())
+    update = NS(effective_chat=NS(id=chat_id, type="private"), effective_message=msg, effective_user=None,
+                callback_query=q)
+    from common import I18n
+    ctx = NS(args=None, bot=NS(), application=NS(bot_data={"store": store, "i18n": I18n(), **bot_data}))
+    return update, ctx, msg, q
+
+
+async def test_english_text_gets_english_reply_and_chinese_gets_chinese(store):
+    u, c, m, _ = make_text(store, "My Subscriptions")
+    await h.on_text(u, c)
+    assert "no subscriptions" in m.reply_text.await_args.args[0]
+    u, c, m, _ = make_text(store, "我的訂閱", chat_id=6)
+    await h.on_text(u, c)
+    assert "尚未訂閱" in m.reply_text.await_args.args[0]
+
+
+async def test_text_subscribe_with_topic_and_idempotent(store):
+    for expect in ("Subscribed", "already subscribed"):
+        u, c, m, _ = make_text(store, "SUBSCRIBE daily")
+        await h.on_text(u, c)
+        assert expect in m.reply_text.await_args.args[0]
+    assert store.get_subscribers_for_topic("telegram", "daily") == ["5"]
+    u, c, m, _ = make_text(store, "unsubscribe daily")
+    await h.on_text(u, c)
+    assert "Unsubscribed" in m.reply_text.await_args.args[0] and store.count_subscriptions() == 0
+
+
+async def test_language_switch_by_text_and_command(store):
+    u, c, m, _ = make_text(store, "English")
+    await h.on_text(u, c)
+    u, c, m, _ = make_text(store, "今天好冷")  # 明確選過英文後，中文字也不覆蓋
+    await h.on_text(u, c)
+    assert "didn't quite get" in m.reply_text.await_args.args[0]
+    u, c, m, _ = make_text(store, "中文")
+    await h.on_text(u, c)
+    assert "中文" in m.reply_text.await_args.args[0]
+    c.args = ["en"]
+    await h.language(u, c)
+    assert "English" in m.reply_text.await_args.args[0]
+
+
+async def test_autodetect_off_ignores_switch(store):
+    from common import I18n
+    u, c, m, _ = make_text(store, "English", i18n=I18n("zh_TW", False))
+    await h.on_text(u, c)
+    assert "固定使用中文" in m.reply_text.await_args.args[0]
+    u, c, m, _ = make_text(store, "status", i18n=I18n("zh_TW", False))
+    await h.on_text(u, c)
+    assert "尚未訂閱" in m.reply_text.await_args.args[0]
+
+
+async def test_unknown_text_bilingual_hint_and_buttons(store):
+    u, c, m, _ = make_text(store, "blah blah")
+    await h.on_text(u, c)
+    text = m.reply_text.await_args.args[0]
+    assert "我不太確定" in text and "didn't quite get" in text
+    kb = m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard
+    assert [b.callback_data for row in kb for b in row] == ["cmd:subscribe", "cmd:status", "cmd:help", "cmd:lang"]
+
+
+async def test_menu_buttons(store):
+    u, c, m, q = make_text(store, None, data="cmd:subscribe")
+    await h.on_menu(u, c)
+    assert m.reply_text.await_args.kwargs["reply_markup"]
+    u, c, m, q = make_text(store, None, data="cmd:lang")
+    await h.on_menu(u, c)
+    assert "English" in m.reply_text.await_args.args[0]
+    for bad in ("cmd:evil", "x", None):
+        u, c, m, q = make_text(store, None, data=bad)
+        await h.on_menu(u, c)
+        assert q.answer.await_args.kwargs.get("show_alert") is True and not m.reply_text.await_count
+
+
+def test_handlers_registered_for_private_text(store):
+    app = tapp.build_application("123:abc", store)
+    names = {type(x).__name__ for g in app.handlers.values() for x in g}
+    assert {"MessageHandler", "CallbackQueryHandler", "CommandHandler"} <= names

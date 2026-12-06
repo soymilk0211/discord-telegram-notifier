@@ -5,16 +5,21 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from .i18n import I18n, t
+
 DEFAULT_TOPICS: tuple[str, ...] = ("daily", "price-alert", "site-updates", "market-signal")
 
-SIGNAL_DISCLAIMER = "※ 僅供資訊通知參考，不構成任何投資建議，亦不保證獲利。"
+
+def _lang(lang: str | None) -> str:
+    return lang or I18n.from_env().default_lang
 
 
-def render_announcement(title: str, body: str, timestamp: datetime | None = None) -> str:
+def render_announcement(title: str, body: str, timestamp: datetime | None = None, lang: str | None = None) -> str:
     """Format a scheduled announcement message."""
-    lines = [f"[公告] {title}", body.strip()]
+    lang = _lang(lang)
+    lines = [t(lang, "announcement.title", title=title), body.strip()]
     if timestamp is not None:
-        lines.append(f"時間：{timestamp.strftime('%Y-%m-%d %H:%M')}")
+        lines.append(t(lang, "announcement.time", time=timestamp.strftime(t(lang, "fmt.datetime"))))
     return "\n".join(lines)
 
 
@@ -24,16 +29,18 @@ def render_price_alert(
     new_price: str,
     url: str,
     threshold: float | None = None,
+    lang: str | None = None,
 ) -> str:
     """Format a price change / threshold alert message."""
-    lines = [f"[價格變動通知] {item_name}"]
+    lang = _lang(lang)
+    lines = [t(lang, "price.title", item=item_name)]
     if old_price is not None:
-        lines.append(f"價格：{old_price} -> {new_price}")
+        lines.append(t(lang, "price.change", old=old_price, new=new_price))
     else:
-        lines.append(f"目前價格：{new_price}")
+        lines.append(t(lang, "price.now", new=new_price))
     if threshold is not None:
-        lines.append(f"設定門檻：{threshold:g}")
-    lines.append(f"來源：{url}")
+        lines.append(t(lang, "price.threshold", threshold=f"{threshold:g}"))
+    lines.append(t(lang, "price.source", url=url))
     return "\n".join(lines)
 
 
@@ -42,17 +49,19 @@ def render_page_change(
     url: str,
     old_summary: str | None,
     new_summary: str | None,
+    lang: str | None = None,
 ) -> str:
     """Format a website content change notification."""
-    lines = [f"[網站更新通知] {label}"]
+    lang = _lang(lang)
+    lines = [t(lang, "page.title", label=label)]
     if old_summary is not None and new_summary is not None:
-        lines.append(f"前次內容：{old_summary}")
-        lines.append(f"最新內容：{new_summary}")
+        lines.append(t(lang, "page.old", old=old_summary))
+        lines.append(t(lang, "page.new", new=new_summary))
     elif new_summary is not None:
-        lines.append(f"偵測內容：{new_summary}")
+        lines.append(t(lang, "page.detected", new=new_summary))
     else:
-        lines.append("頁面內容雜湊值已變更。")
-    lines.append(f"連結：{url}")
+        lines.append(t(lang, "page.hash"))
+    lines.append(t(lang, "page.link", url=url))
     return "\n".join(lines)
 
 
@@ -60,25 +69,28 @@ def render_signal_alert(
     symbol: str,
     trigger_rule: str,
     current_value: str,
-    disclaimer: str = SIGNAL_DISCLAIMER,
+    disclaimer: str | None = None,
+    lang: str | None = None,
 ) -> str:
     """Format a market/financial signal alert with a mandatory disclaimer line."""
+    lang = _lang(lang)
     return "\n".join(
         [
-            f"[訊號通知] {symbol}",
-            f"觸發條件：{trigger_rule}",
-            f"目前數值：{current_value}",
-            disclaimer,
+            t(lang, "signal.title", symbol=symbol),
+            t(lang, "signal.rule", rule=trigger_rule),
+            t(lang, "signal.value", value=current_value),
+            disclaimer or t(lang, "signal.disclaimer"),
         ]
     )
 
 
-def render_status_summary(platform: str, target_id: str, topics: list[str]) -> str:
+def render_status_summary(platform: str, target_id: str, topics: list[str], lang: str | None = None) -> str:
     """Format a subscription status reply."""
+    lang = _lang(lang)
     if topics:
-        topic_list = ", ".join(topics)
-        return f"[{platform.upper()}] 目標 {target_id} 目前訂閱主題：{topic_list}（共 {len(topics)} 項）"
-    return f"[{platform.upper()}] 目標 {target_id} 目前尚未訂閱任何主題。"
+        return t(lang, "status.some", platform=platform.upper(), target=target_id,
+                 topics=t(lang, "topics.sep").join(topics), count=len(topics))
+    return t(lang, "status.none", platform=platform.upper(), target=target_id)
 
 
 def build_discord_embed(
