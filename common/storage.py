@@ -171,7 +171,22 @@ class SubscriptionStore:
         conn = self._connect()
         try:
             with conn:
-                existing = conn.execute(
+                # 先 INSERT OR IGNORE 再查詢：並行訂閱同一組合時不會撞 UNIQUE（冪等）
+                cur = conn.execute(
+                    """
+                    INSERT INTO subscriptions (platform, target_id, topic, metadata_json, created_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(platform, target_id, topic) DO NOTHING
+                    """,
+                    (plat, tid, norm_topic, meta_json, now),
+                )
+                created = cur.rowcount == 1
+                if not created and metadata is not None:
+                    conn.execute(
+                        "UPDATE subscriptions SET metadata_json = ? WHERE platform = ? AND target_id = ? AND topic = ?",
+                        (meta_json, plat, tid, norm_topic),
+                    )
+                row = conn.execute(
                     """
                     SELECT id, platform, target_id, topic, metadata_json, created_at
                     FROM subscriptions
@@ -179,42 +194,7 @@ class SubscriptionStore:
                     """,
                     (plat, tid, norm_topic),
                 ).fetchone()
-                if existing is not None:
-                    if metadata is not None:
-                        conn.execute(
-                            """
-                            UPDATE subscriptions
-                            SET metadata_json = ?
-                            WHERE id = ?
-                            """,
-                            (meta_json, existing["id"]),
-                        )
-                    updated = conn.execute(
-                        """
-                        SELECT id, platform, target_id, topic, metadata_json, created_at
-                        FROM subscriptions
-                        WHERE id = ?
-                        """,
-                        (existing["id"],),
-                    ).fetchone()
-                    return self._row_to_subscription(updated), False
-
-                cur = conn.execute(
-                    """
-                    INSERT INTO subscriptions (platform, target_id, topic, metadata_json, created_at)
-                    VALUES (?, ?, ?, ?, ?)
-                    """,
-                    (plat, tid, norm_topic, meta_json, now),
-                )
-                created_row = conn.execute(
-                    """
-                    SELECT id, platform, target_id, topic, metadata_json, created_at
-                    FROM subscriptions
-                    WHERE id = ?
-                    """,
-                    (cur.lastrowid,),
-                ).fetchone()
-                return self._row_to_subscription(created_row), True
+                return self._row_to_subscription(row), created
         finally:
             self._release(conn)
 

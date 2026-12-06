@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 import time
 from urllib.parse import urlparse
@@ -13,6 +14,7 @@ import httpx
 
 from common import get_env, load_env
 
+_PATH = re.compile(r"^/api/webhooks/\d+/[A-Za-z0-9_-]+$")
 _HOSTS = {"discord.com", "discordapp.com", "canary.discord.com", "ptb.discord.com"}
 
 
@@ -20,8 +22,9 @@ def validate_webhook_url(url: str, *, allow_any_host: bool = False) -> str:
     """只接受 https://discord.com/api/webhooks/... ；allow_any_host 僅供本機假伺服器測試。"""
     u = urlparse(url)
     if not allow_any_host:
-        if u.scheme != "https" or u.hostname not in _HOSTS or not u.path.startswith("/api/webhooks/"):
-            raise ValueError("not a Discord webhook URL")
+        if (u.scheme != "https" or u.hostname not in _HOSTS or u.query or u.fragment
+                or not _PATH.match(u.path)):
+            raise ValueError("不是合法的 Discord Webhook 網址（應為 https://discord.com/api/webhooks/<id>/<token>）")
     return url
 
 
@@ -76,8 +79,15 @@ def main(argv: list[str] | None = None) -> int:
     if not url or not argv:
         print("用法：設定 DISCORD_WEBHOOK_URL 後執行 python -m discord_bot.webhook \"訊息\"", file=sys.stderr)
         return 2
-    send_webhook(url, " ".join(argv))
-    print("sent")
+    try:
+        send_webhook(url, " ".join(argv))
+    except ValueError as exc:
+        print(f"Webhook 網址或內容有問題：{exc}", file=sys.stderr)
+        return 2
+    except (httpx.HTTPError, RuntimeError) as exc:
+        print(f"送出失敗（{type(exc).__name__}）。請確認 Webhook 沒被刪除、網路正常。", file=sys.stderr)
+        return 1
+    print("已送出")
     return 0
 
 

@@ -35,7 +35,9 @@ def test_commands_registered_and_restricted(store):
 def test_validate_webhook_url():
     assert validate_webhook_url(URL) == URL
     for bad in ("http://discord.com/api/webhooks/1/a", "https://evil.example/api/webhooks/1/a",
-                "https://discord.com/other", "https://discord.com.evil.io/api/webhooks/1/a"):
+                "https://discord.com/other", "https://discord.com.evil.io/api/webhooks/1/a",
+                "https://discord.com/api/webhooks/1/a?x=1", "https://discord.com/api/webhooks/1/a#f",
+                "https://discord.com/api/webhooks/abc/tok", "https://discord.com/api/webhooks/1/a/../b"):
         with pytest.raises(ValueError):
             validate_webhook_url(bad)
 
@@ -95,3 +97,11 @@ def test_set_language_and_auto_off(store):
     assert "English" in handlers.set_language(I18n(), store, 1, "en")
     assert I18n().resolve(store, "discord", 1, None, "zh-TW") == "en"
     assert "固定使用中文" in handlers.set_language(I18n("zh_TW", False), store, 2, "en")
+
+
+def test_webhook_cli_friendly_errors(monkeypatch, capsys):
+    from discord_bot import webhook as w
+    monkeypatch.setattr(w, "load_env", lambda: None)
+    monkeypatch.setenv("DISCORD_WEBHOOK_URL", "https://example.com/nope")
+    assert w.main(["hi"]) == 2
+    assert "Webhook 網址或內容有問題" in capsys.readouterr().err

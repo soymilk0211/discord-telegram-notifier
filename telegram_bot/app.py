@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
+from telegram.error import InvalidToken
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 from common import (
@@ -50,8 +52,11 @@ def run(app: Application, mode: str, *, webhook_url: str = "", listen: str = "0.
     if mode == "polling":
         app.run_polling()
     elif mode == "webhook":
-        if not webhook_url.startswith("https://") or not secret:
-            raise SystemExit("webhook 模式需要 https 的 TELEGRAM_WEBHOOK_URL 與 TELEGRAM_WEBHOOK_SECRET")
+        u = urlparse(webhook_url)
+        if u.scheme != "https" or not u.hostname or u.query or u.fragment:
+            raise SystemExit("webhook 模式需要 https 的 TELEGRAM_WEBHOOK_URL（不含 ? 或 #），例：https://你的網域/telegram/webhook")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", secret):
+            raise SystemExit("TELEGRAM_WEBHOOK_SECRET 必須是 1–256 字元，只能用英數、底線、連字號")
         # secret_token 讓 PTB 驗證 X-Telegram-Bot-Api-Secret-Token，擋掉偽造請求
         app.run_webhook(listen=listen, port=port, url_path=urlparse(webhook_url).path.lstrip("/"),
                         webhook_url=webhook_url, secret_token=secret)
@@ -66,15 +71,22 @@ def main() -> None:
     if not token:
         raise SystemExit("請先設定 TELEGRAM_BOT_TOKEN（見 .env.example）")
     jobs = Path(get_env("BOT_JOBS_FILE", "jobs.json"))
-    posts, monitors = load_jobs(jobs) if jobs.is_file() else ([], [])
-    llm_cfg = LLMConfig.from_env()
-    llm_cfg.check()
-    app = build_application(token, SubscriptionStore(get_env("BOT_DB_PATH", "./data/bots.db")),
-                            parse_int_set(get_env("TELEGRAM_ADMIN_CHAT_IDS")), posts, monitors,
-                            I18n.from_env(), LLMFallback(llm_cfg) if llm_cfg.enabled else None)
-    run(app, get_env("TELEGRAM_MODE", "polling"), webhook_url=get_env("TELEGRAM_WEBHOOK_URL"),
-        listen=get_env("TELEGRAM_WEBHOOK_LISTEN", "0.0.0.0"), port=int(get_env("TELEGRAM_WEBHOOK_PORT", "8443")),
-        secret=get_env("TELEGRAM_WEBHOOK_SECRET"))
+    try:
+        posts, monitors = load_jobs(jobs) if jobs.is_file() else ([], [])
+        llm_cfg = LLMConfig.from_env()
+        llm_cfg.check()
+        admins = parse_int_set(get_env("TELEGRAM_ADMIN_CHAT_IDS"))
+        port = int(get_env("TELEGRAM_WEBHOOK_PORT", "8443"))
+    except ValueError as exc:
+        raise SystemExit(f"設定有誤：{exc}") from exc
+    app = build_application(token, SubscriptionStore(get_env("BOT_DB_PATH", "./data/bots.db")), admins, posts,
+                            monitors, I18n.from_env(), LLMFallback(llm_cfg) if llm_cfg.enabled else None)
+    try:
+        run(app, get_env("TELEGRAM_MODE", "polling"), webhook_url=get_env("TELEGRAM_WEBHOOK_URL"),
+            listen=get_env("TELEGRAM_WEBHOOK_LISTEN", "0.0.0.0"), port=port,
+            secret=get_env("TELEGRAM_WEBHOOK_SECRET"))
+    except InvalidToken:
+        raise SystemExit("TELEGRAM_BOT_TOKEN 被 Telegram 拒絕：請到 BotFather 重新取得 token 並貼進 .env") from None
 
 
 if __name__ == "__main__":

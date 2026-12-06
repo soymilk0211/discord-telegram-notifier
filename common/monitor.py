@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import re
+import socket
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Callable
+from urllib.parse import urljoin, urlparse
 
 import httpx
 
@@ -103,6 +106,24 @@ class MonitorDiff:
     threshold_triggered: bool = False
 
 
+MAX_BYTES = 2_000_000  # 單頁大小上限，避免被超大回應拖垮
+MAX_REDIRECTS = 3
+
+
+def _check_public_http_url(url: str) -> None:
+    """只允許 http(s)，且主機解析後都必須是公開 IP（擋 localhost／內網／雲端 metadata）。"""
+    u = urlparse(url)
+    if u.scheme not in ("http", "https") or not u.hostname:
+        raise ValueError("監控網址必須是 http(s)")
+    try:
+        infos = socket.getaddrinfo(u.hostname, u.port or (443 if u.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
+    except socket.gaierror as exc:
+        raise ValueError(f"解析不到網址主機：{u.hostname}") from exc
+    for info in infos:
+        if not ipaddress.ip_address(info[4][0]).is_global:
+            raise ValueError(f"監控網址指向非公開位址（{u.hostname}），已拒絕")
+
+
 class PageMonitor:
     """Fetches a public web page, detects diffs against SQLite snapshots, and notifies."""
 
@@ -111,20 +132,40 @@ class PageMonitor:
         store: SubscriptionStore,
         fetcher: Callable[[str], str] | None = None,
         timeout: float = 15.0,
+        allow_private: bool = False,
     ) -> None:
+        """allow_private 只給本機假伺服器測試／demo 用；正式使用請保持 False。
+
+        shortcut: 檢查與實際連線各解析一次 DNS，擋不住 DNS rebinding；監控網址只來自設定檔，
+        若要接受不可信網址，請改在出口防火牆限制內網。
+        """
         self._store = store
         self._fetcher = fetcher
         self._timeout = timeout
+        self._allow_private = allow_private
 
     def fetch_html(self, url: str) -> str:
         if self._fetcher is not None:
             return self._fetcher(url)
-        if not url.lower().startswith(("http://", "https://")):
-            raise ValueError("monitor url must be http(s)")
         headers = {"User-Agent": "chat-bots-monitor/0.1"}
-        response = httpx.get(url, headers=headers, timeout=self._timeout, follow_redirects=True)
-        response.raise_for_status()
-        return response.text
+        for _ in range(MAX_REDIRECTS + 1):
+            if self._allow_private:
+                if not url.lower().startswith(("http://", "https://")):
+                    raise ValueError("監控網址必須是 http(s)")
+            else:
+                _check_public_http_url(url)
+            with httpx.stream("GET", url, headers=headers, timeout=self._timeout, follow_redirects=False) as r:
+                if r.is_redirect and r.headers.get("location"):
+                    url = urljoin(url, r.headers["location"])  # 每一跳都重新驗證
+                    continue
+                r.raise_for_status()
+                body = b""
+                for chunk in r.iter_bytes():
+                    body += chunk
+                    if len(body) > MAX_BYTES:
+                        raise ValueError(f"頁面超過 {MAX_BYTES // 1_000_000} MB 上限，已放棄")
+                return body.decode(r.encoding or "utf-8", errors="replace")
+        raise ValueError("轉址次數過多")
 
     def check(self, config: MonitorConfig) -> MonitorDiff:
         """Fetch the target URL, compare with stored snapshot, and persist the new snapshot."""
@@ -142,6 +183,8 @@ class PageMonitor:
 
         new_hash = _sha256_text(observed_value)
         previous = self._store.get_monitor_snapshot(config.monitor_id)
+        if previous is not None and previous.url != config.url:
+            previous = None  # 同 id 換了網址：視為新目標，不拿舊頁面比對
 
         self._store.save_monitor_snapshot(
             monitor_id=config.monitor_id,

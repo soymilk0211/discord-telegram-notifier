@@ -23,6 +23,17 @@ python scripts/demo.py
       價格：1100 -> 950
 ```
 
+## 快速開始（約 3 分鐘，不需任何帳號）
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements-dev.txt
+pytest -q          # 171 項測試，不需網路與金鑰
+python scripts/demo.py   # 看完整流程（本機假資料）
+```
+
+要接真實平台再做：`cp .env.example .env` 填 token → `python -m discord_bot` 或 `python -m telegram_bot`（設定步驟見下方）。
+
 ## 功能
 
 - **common/**：SQLite 訂閱儲存、訊息模板、排程挑選（每日 HH:MM／間隔／一次性，記錄上次送出避免重啟重發）、網站／價格變動監控（抓公開頁面、比對、達門檻才通知）、JSON 設定載入（`jobs.example.json`）。
@@ -96,6 +107,17 @@ python -m discord_bot.webhook "測試訊息"   # 只用 webhook URL 推播
 2. `TELEGRAM_ADMIN_CHAT_IDS` 填管理員**私訊**的數字 chat_id（逗號分隔）。
 3. polling 適合本機／VPS；webhook 需公開 https 網址與 `TELEGRAM_WEBHOOK_SECRET`（1–256 字元，限 A-Z a-z 0-9 _ -），模板用 `secret_token` 驗證來源。Telegram webhook 支援埠 443、80、88、8443。
 
+## 常見問題
+
+| 狀況 | 怎麼辦 |
+|---|---|
+| 啟動就印「請先設定 …TOKEN」 | 還沒建 `.env`：`cp .env.example .env` 後填入 token。 |
+| 「設定有誤：…jobs.json 不是合法的 JSON」 | 照訊息指的行數修；可對照 `jobs.example.json`。不需要排程時刪掉 `jobs.json` 即可。 |
+| Discord slash 指令沒出現 | 開發時設 `DISCORD_GUILD_ID`（立即生效）；全域指令要等一段時間。 |
+| Discord「被 Discord 拒絕」／Telegram「被 Telegram 拒絕」 | token 貼錯或已重設，重新取得。 |
+| 監控回報「非公開位址，已拒絕」 | 內建防護：監控只允許公開網站。 |
+| webhook 模式一啟動就退出 | 訊息會指出是網址（需 https、不含 ? #）或 secret（英數 _ -，1–256 字）的問題。 |
+
 ## 怎麼部署
 
 模板本身沒有部署設定，也**沒有實際部署過**。常見做法：VPS／雲端主機以 systemd 或容器常駐 `python -m ...`，`BOT_DB_PATH` 指到有持久化的磁碟（容器重啟後 SQLite 檔不能遺失）。Telegram 用 webhook 時需放在 HTTPS 反向代理後面。同一個 bot token 只能有一個程序在 polling。
@@ -107,7 +129,10 @@ python -m discord_bot.webhook "測試訊息"   # 只用 webhook URL 推播
 
 ## 限制與沒驗證的地方
 
-- 測試共 155 項，**皆為自寫**；Discord／Telegram／Webhook 全部以 mock 或本機假伺服器測，**未連過真實 Discord、Telegram**，slash command 實際同步、webhook 模式與 BotFather 流程未實測。
+- 測試共 171 項，**皆為自寫**；Discord／Telegram／Webhook 全部以 mock 或本機假伺服器測，**未連過真實 Discord、Telegram**，slash command 實際同步、webhook 模式與 BotFather 流程未實測。
+- 價格門檻語意：價格在門檻**以下**時，每次數值變動都會通知（不是只在「跨越」那一次）；想只通知跨越，需改 `common/monitor.py`。
+- 同一個資料庫請只跑**一個**程序：排程「已送出」與訂閱寫入沒有跨程序鎖，多程序同時跑可能重複推播。
+- 監控防護：預設拒絕 localhost／內網／雲端 metadata 位址、每一跳轉址重新檢查（最多 3 次）、單頁上限 2 MB；擋不住 DNS rebinding（見程式註解），所以網址仍只該來自你自己的設定檔。以上有單元測試，但**未對真實網站實測**。
 - 排程貼文採「嘗試過就標記已送」，部分對象失敗不會補送（見 `common/dispatch.py`）。
 - 監控只做文字雜湊／價格正則比對，不執行 JavaScript，動態頁面抓不到；請遵守目標網站條款與 robots，監控網址只應來自設定檔，不要接受使用者輸入。
 - 未實作 RSS 訂閱（可用監控或自行加 `feedparser`）；SQLite 適合小規模，沒有多程序鎖定設計。
@@ -161,7 +186,9 @@ Set `LLM_FALLBACK_ENABLED=true` plus `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY` 
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt && pytest -q
 cp .env.example .env && cp jobs.example.json jobs.json   # fill in your own tokens
-python -m discord_bot | python -m telegram_bot | python -m discord_bot.webhook "hello"
+python -m discord_bot                      # Discord bot
+python -m telegram_bot                     # Telegram bot
+python -m discord_bot.webhook "hello"      # webhook only
 ```
 Discord: use only default intents (do not enable Message Content), invite with scopes `bot` + `applications.commands` and minimal permissions. Telegram: create the bot via BotFather `/newbot`. See the Chinese section for details and official sources.
 
@@ -169,7 +196,9 @@ Discord: use only default intents (do not enable Message Content), invite with s
 No deployment config is provided and the template has **never been deployed**. Run it under systemd/a container on a VPS with a persistent volume for the SQLite file; Telegram webhook mode needs public HTTPS.
 
 ## Limitations
-- 155 tests, all written by the author. Everything external is mocked or run against a local fake server; **real Discord/Telegram were never contacted**.
+- 171 tests, all written by the author. Everything external is mocked or run against a local fake server; **real Discord/Telegram were never contacted**.
+- Run only **one** process per database (no cross-process locking; duplicates possible). Price alerts fire on every change while the price is at/below the threshold, not only on the crossing.
+- The monitor refuses localhost/private/metadata addresses, re-checks every redirect hop (max 3) and caps pages at 2 MB; it cannot stop DNS rebinding, so keep monitor URLs in your own config. Unit-tested only, never against real sites.
 - Scheduled posts are marked as sent after the first attempt (no retry for partially failed recipients).
 - The monitor compares static HTML text only (no JavaScript); respect target sites' terms. No RSS support. SQLite is meant for small scale.
 - Financial-signal bots: notification only, no profit guarantee; legal/regulatory requirements were not verified.

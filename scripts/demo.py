@@ -54,7 +54,7 @@ async def main() -> None:
 
     print("== 3. 價格監控（本機假頁面，門檻 NT$ 1,000）")
     cfg = MonitorConfig("demo-item", "虛構商品", url, topic="price-alert", price_pattern=r"NT\$\s*([0-9,]+)", max_price=1000)
-    mon = PageMonitor(store)
+    mon = PageMonitor(store, allow_private=True)
     for label, html in (("首次抓取 1200", None), ("降到 1100（未達門檻）", "<p>NT$ 1,100</p>"), ("降到 950（達門檻）", "<p>NT$ 950</p>")):
         if html:
             PAGE["html"] = html

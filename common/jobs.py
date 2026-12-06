@@ -63,4 +63,14 @@ def parse_jobs(data: dict) -> tuple[list[ScheduledPost], list[MonitorConfig]]:
 
 
 def load_jobs(path: str | Path) -> tuple[list[ScheduledPost], list[MonitorConfig]]:
-    return parse_jobs(json.loads(Path(path).read_text(encoding="utf-8")))
+    """讀取並驗證 jobs.json；任何問題都轉成說明「哪個檔、哪裡錯」的 ValueError（不噴 traceback）。"""
+    try:
+        return parse_jobs(json.loads(Path(path).read_text(encoding="utf-8")))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{path} 不是合法的 JSON（第 {exc.lineno} 行：{exc.msg}）。可對照 jobs.example.json 修正。") from exc
+    except KeyError as exc:
+        raise ValueError(f"{path} 缺少必填欄位 {exc}（貼文需要 id／title／body，監控需要 id／url）。") from exc
+    except OSError as exc:
+        raise ValueError(f"讀不到 {path}：{exc.strerror}") from exc
+    except (TypeError, AttributeError) as exc:
+        raise ValueError(f"{path} 格式不對（posts／monitors 應為物件陣列）。可對照 jobs.example.json。") from exc

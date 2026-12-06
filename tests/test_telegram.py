@@ -85,7 +85,7 @@ async def test_stats_admin(store):
     store.subscribe("telegram", 1, "daily")
     u, c, m, _ = make(chat_id=ADMIN, store=store)
     await h.stats(u, c)
-    assert "1" in m.reply_text.await_args.args[0]
+    assert m.reply_text.await_args.args[0] == "Telegram 訂閱總數：1"
 
 
 def test_build_application_registers_handlers_and_jobs(store):
@@ -194,3 +194,11 @@ def test_handlers_registered_for_private_text(store):
     app = tapp.build_application("123:abc", store)
     names = {type(x).__name__ for g in app.handlers.values() for x in g}
     assert {"MessageHandler", "CallbackQueryHandler", "CommandHandler"} <= names
+
+
+@pytest.mark.parametrize("url,secret", [("https://x/y?a=1", "s"), ("https://x/y#f", "s"), ("https:///y", "s"),
+                                        ("https://x/y", "bad secret!"), ("https://x/y", "a" * 257)])
+def test_run_webhook_validates_url_and_secret(store, url, secret):
+    app = tapp.build_application("123:fake", store, {ADMIN})
+    with pytest.raises(SystemExit):
+        tapp.run(app, "webhook", webhook_url=url, secret=secret)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -110,15 +111,20 @@ def main() -> None:
     token = get_env("DISCORD_BOT_TOKEN")
     if not token:
         raise SystemExit("請先設定 DISCORD_BOT_TOKEN（見 .env.example）")
-    posts, monitors = load_jobs(get_env("BOT_JOBS_FILE", "jobs.json")) if _exists() else ([], [])
-    store = SubscriptionStore(get_env("BOT_DB_PATH", "./data/bots.db"))
+    jobs = Path(get_env("BOT_JOBS_FILE", "jobs.json"))
     gid = get_env("DISCORD_GUILD_ID")
-    NotifyBot(store, posts, monitors, int(gid) if gid else None, I18n.from_env()).run(token)
-
-
-def _exists() -> bool:
-    from pathlib import Path
-    return Path(get_env("BOT_JOBS_FILE", "jobs.json")).is_file()
+    if gid and not gid.isdigit():
+        raise SystemExit("設定有誤：DISCORD_GUILD_ID 須為數字（伺服器 ID）或留空")
+    try:
+        posts, monitors = load_jobs(jobs) if jobs.is_file() else ([], [])
+    except ValueError as exc:
+        raise SystemExit(f"設定有誤：{exc}") from exc
+    guild_id = int(gid) if gid else None
+    store = SubscriptionStore(get_env("BOT_DB_PATH", "./data/bots.db"))
+    try:
+        NotifyBot(store, posts, monitors, guild_id, I18n.from_env()).run(token)
+    except discord.LoginFailure:
+        raise SystemExit("DISCORD_BOT_TOKEN 被 Discord 拒絕：請到 Developer Portal → Bot → Reset Token 重新取得並貼進 .env") from None
 
 
 if __name__ == "__main__":

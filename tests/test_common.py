@@ -87,7 +87,7 @@ def test_interval_and_oneshot_and_disabled():
 
 # ---- 監控差異偵測（本機假頁面）----
 def test_monitor_initial_change_nochange(store, fake_site):
-    m = PageMonitor(store)
+    m = PageMonitor(store, allow_private=True)
     cfg = MonitorConfig("m1", "頁面", fake_site["url"], element_id="price")
     d1 = m.check(cfg)
     assert d1.is_initial and not d1.changed
@@ -98,7 +98,7 @@ def test_monitor_initial_change_nochange(store, fake_site):
 
 
 def test_monitor_ignores_script_and_other_elements(store, fake_site):
-    m = PageMonitor(store)
+    m = PageMonitor(store, allow_private=True)
     cfg = MonitorConfig("m2", "x", fake_site["url"], element_id="price")
     m.check(cfg)
     fake_site["html"] = "<script>var t=1</script><p>ad</p><p id='price'>NT$ 1,200</p>"
@@ -106,7 +106,7 @@ def test_monitor_ignores_script_and_other_elements(store, fake_site):
 
 
 def test_price_threshold_only_when_crossing(store, fake_site):
-    m = PageMonitor(store)
+    m = PageMonitor(store, allow_private=True)
     cfg = MonitorConfig("m3", "商品", fake_site["url"], price_pattern=r"NT\$\s*([0-9,]+)", max_price=1000)
     got = []
     m.check_and_notify(cfg, got.append)  # 初次：1200，不通知
@@ -167,7 +167,7 @@ async def test_run_monitors_notifies_subscribers(store, fake_site):
         got.append((t, text))
 
     cfg = MonitorConfig("m", "公告頁", fake_site["url"])
-    mon = PageMonitor(store)
+    mon = PageMonitor(store, allow_private=True)
     assert await run_monitors(store, "x", mon, [cfg], send) == []
     fake_site["html"] = "<p>new</p>"
     assert await run_monitors(store, "x", mon, [cfg], send) == ["m"]
@@ -179,7 +179,7 @@ async def test_run_monitors_survives_fetch_failure(store):
         pass
 
     cfg = MonitorConfig("bad", "x", "http://127.0.0.1:1/")
-    assert await run_monitors(store, "x", PageMonitor(store, timeout=1), [cfg], send) == []
+    assert await run_monitors(store, "x", PageMonitor(store, timeout=1, allow_private=True), [cfg], send) == []
 
 
 # ---- 設定檔 ----
@@ -204,3 +204,62 @@ def test_example_jobs_file_loads():
     from common import load_jobs
     posts, mons = load_jobs(Path(__file__).resolve().parent.parent / "jobs.example.json")
     assert posts and mons
+
+
+# ---- 資安／友善錯誤（最終審查補強）----
+@pytest.mark.parametrize("url", ["http://127.0.0.1/", "http://localhost:8080/", "http://169.254.169.254/latest/meta-data/",
+                                 "http://10.0.0.5/", "http://[::1]/", "ftp://example.com/"])
+def test_fetch_blocks_private_and_non_http(store, url):
+    with pytest.raises(ValueError):
+        PageMonitor(store).fetch_html(url)
+
+
+def test_redirect_hop_is_revalidated(store, monkeypatch):
+    """第一跳（本機假站）放行，它轉址到雲端 metadata 位址時，第二跳必須被擋。"""
+    import http.server, threading
+    from common import monitor as mon
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302); self.send_header("Location", "http://169.254.169.254/x"); self.end_headers()
+        def log_message(self, *a): pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    real = mon._check_public_http_url
+    first = f"http://127.0.0.1:{srv.server_port}/"
+    monkeypatch.setattr(mon, "_check_public_http_url", lambda u: None if u == first else real(u))
+    try:
+        with pytest.raises(ValueError, match="非公開"):
+            PageMonitor(store).fetch_html(first)
+    finally:
+        srv.shutdown()
+
+
+def test_monitor_url_change_resets_snapshot(store, fake_site):
+    m = PageMonitor(store, allow_private=True)
+    m.check(MonitorConfig("m9", "x", fake_site["url"], element_id="price"))
+    fake_site["html"] = "<p id='price'>NT$ 1</p>"
+    d = m.check(MonitorConfig("m9", "x", fake_site["url"] + "?v=2", element_id="price"))
+    assert d.is_initial and not d.changed
+
+
+def test_subscribe_idempotent_under_threads(store):
+    import threading
+    res = []
+    ts = [threading.Thread(target=lambda: res.append(store.subscribe("x", "u", "daily")[1])) for _ in range(8)]
+    [t.start() for t in ts]; [t.join() for t in ts]
+    assert res.count(True) == 1 and len(res) == 8
+
+
+def test_load_jobs_friendly_errors(tmp_path):
+    from common import load_jobs
+    bad = tmp_path / "jobs.json"
+    bad.write_text("{oops", encoding="utf-8")
+    with pytest.raises(ValueError, match="不是合法的 JSON"):
+        load_jobs(bad)
+    bad.write_text('{"posts":[{"id":"a","daily_hhmm":"09:00"}]}', encoding="utf-8")
+    with pytest.raises(ValueError, match="缺少必填欄位"):
+        load_jobs(bad)
+    with pytest.raises(ValueError, match="讀不到"):
+        load_jobs(tmp_path / "nope.json")
