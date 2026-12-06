@@ -70,8 +70,8 @@ class LLMConfig:
                                   ("LLM_API_KEY", self.api_key)) if not v]
         if missing:
             raise SystemExit(f"已開啟 LLM_FALLBACK_ENABLED，但缺少 {'、'.join(missing)}。請在 .env 補上，或把 LLM_FALLBACK_ENABLED 改回 false。")
-        if not self.base_url.startswith(("https://", "http://")):
-            raise SystemExit("LLM_BASE_URL 必須以 https:// 開頭（例如 https://api.openai.com/v1）。")
+        if not self.base_url.startswith("https://"):
+            raise SystemExit("LLM_BASE_URL 必須以 https:// 開頭（例如 https://api.openai.com/v1），否則 API 金鑰會以明文傳送。")
 
 
 class LLMProvider(Protocol):
@@ -139,7 +139,11 @@ class LLMFallback:
         self._calls: dict[str, deque[float]] = defaultdict(deque)
 
     def _allow(self, user_key: str) -> bool:
-        q, now = self._calls[user_key], self._clock()
+        now = self._clock()
+        if len(self._calls) > 1000:  # 清掉已過期的使用者，避免記憶體隨使用者數無限成長
+            for k in [k for k, v in self._calls.items() if not v or now - v[-1] >= 60]:
+                del self._calls[k]
+        q = self._calls[user_key]
         while q and now - q[0] >= 60:
             q.popleft()
         if len(q) >= self.cfg.rate_limit_per_min:

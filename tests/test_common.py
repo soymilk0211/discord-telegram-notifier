@@ -229,6 +229,7 @@ def test_redirect_hop_is_revalidated(store, monkeypatch):
     real = mon._check_public_http_url
     first = f"http://127.0.0.1:{srv.server_port}/"
     monkeypatch.setattr(mon, "_check_public_http_url", lambda u: None if u == first else real(u))
+    monkeypatch.setattr(PageMonitor, "_check_peer", staticmethod(lambda r: None))  # 本機假站的對端是 127.0.0.1
     try:
         with pytest.raises(ValueError, match="非公開"):
             PageMonitor(store).fetch_html(first)

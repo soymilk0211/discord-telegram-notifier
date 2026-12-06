@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -46,6 +47,7 @@ class SubscriptionStore:
     def __init__(self, db_path: str | Path = ":memory:") -> None:
         self._db_path = str(db_path)
         self._shared_conn: sqlite3.Connection | None = None
+        self._lock = threading.RLock()  # 記憶體模式共用單一連線，多執行緒時要序列化
         if self._db_path == ":memory:":
             self._shared_conn = self._open_connection()
         else:
@@ -60,12 +62,15 @@ class SubscriptionStore:
 
     def _connect(self) -> sqlite3.Connection:
         if self._shared_conn is not None:
+            self._lock.acquire()
             return self._shared_conn
         return self._open_connection()
 
     def _release(self, conn: sqlite3.Connection) -> None:
         if self._shared_conn is None:
             conn.close()
+        else:
+            self._lock.release()
 
     def close(self) -> None:
         """Close the in-memory connection if held open."""

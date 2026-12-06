@@ -33,6 +33,7 @@
   "tg.start": "你好！這是通知機器人，可以幫你訂閱公告、價格與網站更新。\n直接輸入「訂閱」、「狀態」或點下方按鈕就能開始。",
   "tg.help": "可用指令：\n/subscribe 選擇要訂閱的主題\n/status 查看目前訂閱\n/language 切換語言\n也可以直接輸入：訂閱、取消訂閱、狀態、說明、English\n管理員：/broadcast <主題> <內容>、/stats",
   "tg.pick_topics": "點選主題即可訂閱／取消：",
+  "tg.admin_only": "群組內只有管理員可以變更訂閱或語言。",
   "tg.bad_option": "無效的選項",
   "tg.no_permission": "沒有權限。",
   "tg.stats": "Telegram 訂閱總數：{count}",

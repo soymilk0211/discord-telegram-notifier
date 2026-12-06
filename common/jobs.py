@@ -6,11 +6,13 @@ import json
 import re
 from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .monitor import MonitorConfig
 from .scheduler import ScheduledPost
 
 _HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+MAX_PATTERN_LEN = 200  # 限制長度降低惡意／失誤的 regex 風險（不等於完全防 ReDoS）
 _ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
@@ -26,6 +28,11 @@ def parse_jobs(data: dict) -> tuple[list[ScheduledPost], list[MonitorConfig]]:
             raise ValueError(f"post {p['id']}: daily_hhmm must be HH:MM")
         if p.get("interval_minutes") is not None and int(p["interval_minutes"]) <= 0:
             raise ValueError(f"post {p['id']}: interval_minutes must be positive")
+        tz = p.get("timezone", "Asia/Taipei")
+        try:
+            ZoneInfo(tz)
+        except (ZoneInfoNotFoundError, ValueError, TypeError) as exc:
+            raise ValueError(f"post {p['id']}: 不認得的時區 {tz!r}（例：Asia/Taipei）") from exc
         posts.append(
             ScheduledPost(
                 post_id=p["id"],
@@ -35,7 +42,7 @@ def parse_jobs(data: dict) -> tuple[list[ScheduledPost], list[MonitorConfig]]:
                 daily_hhmm=p.get("daily_hhmm"),
                 interval_minutes=p.get("interval_minutes"),
                 run_at=datetime.fromisoformat(p["run_at"]) if p.get("run_at") else None,
-                timezone_name=p.get("timezone", "Asia/Taipei"),
+                timezone_name=tz,
                 enabled=p.get("enabled", True),
             )
         )
@@ -47,6 +54,8 @@ def parse_jobs(data: dict) -> tuple[list[ScheduledPost], list[MonitorConfig]]:
             raise ValueError(f"monitor {m['id']}: url must be http(s)")
         pattern = m.get("price_pattern")
         if pattern:
+            if len(pattern) > MAX_PATTERN_LEN:
+                raise ValueError(f"monitor {m['id']}: price_pattern 超過 {MAX_PATTERN_LEN} 字")
             re.compile(pattern)
         monitors.append(
             MonitorConfig(

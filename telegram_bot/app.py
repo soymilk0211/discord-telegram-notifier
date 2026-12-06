@@ -48,7 +48,7 @@ async def monitor_job(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     await run_monitors(d["store"], h.PLATFORM, d["monitor"], d["monitors"], h.make_sender(ctx.bot, d["store"]))
 
 
-def run(app: Application, mode: str, *, webhook_url: str = "", listen: str = "0.0.0.0", port: int = 8443, secret: str = "") -> None:
+def run(app: Application, mode: str, *, webhook_url: str = "", listen: str = "127.0.0.1", port: int = 8443, secret: str = "") -> None:
     if mode == "polling":
         app.run_polling()
     elif mode == "webhook":
@@ -64,8 +64,15 @@ def run(app: Application, mode: str, *, webhook_url: str = "", listen: str = "0.
         raise SystemExit("TELEGRAM_MODE 只能是 polling 或 webhook")
 
 
-def main() -> None:
+def setup_logging() -> None:
+    """INFO 等級的 httpx 會把含 bot token 的請求網址寫進 log，所以把它們壓到 WARNING。"""
     logging.basicConfig(level=logging.INFO)
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+
+
+def main() -> None:
+    setup_logging()
     load_env()
     token = get_env("TELEGRAM_BOT_TOKEN")
     if not token:
@@ -83,7 +90,7 @@ def main() -> None:
                             monitors, I18n.from_env(), LLMFallback(llm_cfg) if llm_cfg.enabled else None)
     try:
         run(app, get_env("TELEGRAM_MODE", "polling"), webhook_url=get_env("TELEGRAM_WEBHOOK_URL"),
-            listen=get_env("TELEGRAM_WEBHOOK_LISTEN", "0.0.0.0"), port=port,
+            listen=get_env("TELEGRAM_WEBHOOK_LISTEN", "127.0.0.1"), port=port,
             secret=get_env("TELEGRAM_WEBHOOK_SECRET"))
     except InvalidToken:
         raise SystemExit("TELEGRAM_BOT_TOKEN 被 Telegram 拒絕：請到 BotFather 重新取得 token 並貼進 .env") from None

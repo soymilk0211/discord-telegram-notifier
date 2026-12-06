@@ -8,7 +8,8 @@ from __future__ import annotations
 import logging
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.constants import ChatType
+from telegram.constants import ChatMemberStatus, ChatType
+from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 from common import DEFAULT_TOPICS, SubscriptionStore, notify_topic, render_status_summary
@@ -44,6 +45,20 @@ def is_admin(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> bool:
         and chat.type == ChatType.PRIVATE
         and chat.id in ctx.application.bot_data.get("admin_chat_ids", frozenset())
     )
+
+
+async def can_manage(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> bool:
+    """私訊一律可；群組／頻道只有建立者與管理員可改訂閱與語言（與 Discord 的 manage_guild 對齊）。"""
+    chat, user = update.effective_chat, getattr(update, "effective_user", None)
+    if chat is None or chat.type == ChatType.PRIVATE:
+        return chat is not None
+    if user is None:
+        return False
+    try:
+        member = await chat.get_member(user.id)
+    except TelegramError:
+        return False
+    return member.status in (ChatMemberStatus.OWNER, ChatMemberStatus.ADMINISTRATOR)
 
 
 def topic_keyboard(store: SubscriptionStore, chat_id: int) -> InlineKeyboardMarkup:
@@ -88,6 +103,9 @@ async def language(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def _switch(update: Update, ctx: ContextTypes.DEFAULT_TYPE, target: str | None) -> None:
+    if not await can_manage(update, ctx):
+        await update.effective_message.reply_text(t(lang_of(update, ctx), "tg.admin_only"))
+        return
     cfg = i18n_of(ctx)
     if target is None:
         target = "en" if lang_of(update, ctx) == "zh_TW" else "zh_TW"
@@ -99,10 +117,16 @@ async def _switch(update: Update, ctx: ContextTypes.DEFAULT_TYPE, target: str | 
 async def on_toggle(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """inline keyboard 回呼：切換訂閱。callback_data 一律驗證，不信任客戶端。"""
     q = update.callback_query
+    if update.effective_chat is None:  # inline 訊息的按鈕沒有聊天室，無法判斷訂閱對象
+        await q.answer()
+        return
     data = q.data or ""
     topic = data[4:] if data.startswith("sub:") else ""
     if topic not in DEFAULT_TOPICS:
         await q.answer(t(lang_of(update, ctx), "tg.bad_option"), show_alert=True)
+        return
+    if not await can_manage(update, ctx):
+        await q.answer(t(lang_of(update, ctx), "tg.admin_only"), show_alert=True)
         return
     store, chat_id = store_of(ctx), update.effective_chat.id
     if not store.unsubscribe(PLATFORM, chat_id, topic):

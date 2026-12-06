@@ -129,15 +129,31 @@ python -m discord_bot.webhook "測試訊息"   # 只用 webhook URL 推播
 
 ## 限制與沒驗證的地方
 
-- 測試共 171 項，**皆為自寫**；Discord／Telegram／Webhook 全部以 mock 或本機假伺服器測，**未連過真實 Discord、Telegram**，slash command 實際同步、webhook 模式與 BotFather 流程未實測。
+- 測試共 232 項，**皆為自寫**；Discord／Telegram／Webhook 全部以 mock 或本機假伺服器測，**未連過真實 Discord、Telegram**，slash command 實際同步、webhook 模式與 BotFather 流程未實測。
 - 價格門檻語意：價格在門檻**以下**時，每次數值變動都會通知（不是只在「跨越」那一次）；想只通知跨越，需改 `common/monitor.py`。
 - 同一個資料庫請只跑**一個**程序：排程「已送出」與訂閱寫入沒有跨程序鎖，多程序同時跑可能重複推播。
-- 監控防護：預設拒絕 localhost／內網／雲端 metadata 位址、每一跳轉址重新檢查（最多 3 次）、單頁上限 2 MB；擋不住 DNS rebinding（見程式註解），所以網址仍只該來自你自己的設定檔。以上有單元測試，但**未對真實網站實測**。
+- 監控防護：預設拒絕 localhost／內網／雲端 metadata 位址、每一跳轉址重新檢查（最多 3 次）、單頁上限 2 MB；連線後會再核對實際對端 IP（擋 DNS rebinding，但請求已送出、回應不讀取），所以網址仍只該來自你自己的設定檔。以上有單元測試，但**未對真實網站實測**。
 - 排程貼文採「嘗試過就標記已送」，部分對象失敗不會補送（見 `common/dispatch.py`）。
 - 監控只做文字雜湊／價格正則比對，不執行 JavaScript，動態頁面抓不到；請遵守目標網站條款與 robots，監控網址只應來自設定檔，不要接受使用者輸入。
 - 未實作 RSS 訂閱（可用監控或自行加 `feedparser`）；SQLite 適合小規模，沒有多程序鎖定設計。
 - Telegram 群發建議上限：同一聊天室約每秒 1 則、群組每分鐘 20 則、整體約每秒 30 則；模板每則間隔 0.05 秒，大量訂閱者時請自行調整。
 - slash command 不需要 Message Content intent 是依官方文件描述推論，未逐字查證。
+
+## 安全性
+
+以下只列**實際做過、有自動化測試**的防護（`tests/test_security_*.py`），測試全部打本機假伺服器或 mock：
+
+- **Telegram Webhook**：必須 https、必須設定 `TELEGRAM_WEBHOOK_SECRET`（1–256 字元英數／`_`／`-`），否則拒絕啟動；預設只監聽 `127.0.0.1`，請放在反向代理後面。
+- **權限**：`/broadcast`、`/stats` 限白名單且只能在私訊；群組內只有群主／管理員能改訂閱與語言；按鈕資料一律白名單驗證。
+- **機密不進日誌**：`httpx`／`httpcore` 日誌壓到 WARNING（避免 bot token 出現在請求網址日誌）；Discord Webhook 失敗的錯誤訊息不含網址 token。
+- **網頁監控**：只允許 http(s)、拒絕內網／本機／雲端 metadata 位址（含 NAT64、IPv4-mapped）、每一跳轉址重驗、連線後核對實際對端 IP、單頁 2 MB 與 30 秒總時間上限。
+- **設定檔**：`jobs.json` 的時區、正則（長度上限 200 字）、網址載入時就驗證，壞設定會給明確錯誤，單一貼文失敗不會停掉整個排程。
+- **Discord Webhook 網址**嚴格驗證；送出時 `allowed_mentions` 關閉，`@everyone` 不會真的提及人。
+- **LLM 備援**（預設關閉）：只接受白名單 JSON、`LLM_BASE_URL` 必須是 https、不跟隨轉址、速率限制；模型輸出不會成為回覆文字。
+
+**沒做／沒驗證**：沒有第三方滲透測試；未對真實 Discord、Telegram、LLM 服務與真實 DNS 測試；真實語言模型面對提示注入的實際行為未驗證（只用假模型測白名單）；被監控頁面的文字會原樣進通知（內容不可信，可能含釣魚連結）；`price_pattern` 只限制長度，不保證擋得住所有 ReDoS，且 `jobs.json` 應視為受信任的設定；SQLite 的記憶體模式只供測試。
+
+*Security (English):* the protections above are covered by automated tests against local fake servers and mocks only. No third-party penetration test was done, and real Discord/Telegram/LLM services and real DNS were not exercised. Monitored page text is untrusted content.
 
 ## 官方來源（查詢日期 2026-12-06）
 - Discord Webhook／Embed／Message：https://docs.discord.com/developers/resources/webhook 、https://docs.discord.com/developers/resources/message
@@ -196,9 +212,9 @@ Discord: use only default intents (do not enable Message Content), invite with s
 No deployment config is provided and the template has **never been deployed**. Run it under systemd/a container on a VPS with a persistent volume for the SQLite file; Telegram webhook mode needs public HTTPS.
 
 ## Limitations
-- 171 tests, all written by the author. Everything external is mocked or run against a local fake server; **real Discord/Telegram were never contacted**.
+- 232 tests, all written by the author. Everything external is mocked or run against a local fake server; **real Discord/Telegram were never contacted**.
 - Run only **one** process per database (no cross-process locking; duplicates possible). Price alerts fire on every change while the price is at/below the threshold, not only on the crossing.
-- The monitor refuses localhost/private/metadata addresses, re-checks every redirect hop (max 3) and caps pages at 2 MB; it cannot stop DNS rebinding, so keep monitor URLs in your own config. Unit-tested only, never against real sites.
+- The monitor refuses localhost/private/metadata addresses, re-checks every redirect hop (max 3) and caps pages at 2 MB; it re-checks the actual peer IP after connecting (against DNS rebinding; the request is still sent, the response is discarded), so keep monitor URLs in your own config. Unit-tested only, never against real sites.
 - Scheduled posts are marked as sent after the first attempt (no retry for partially failed recipients).
 - The monitor compares static HTML text only (no JavaScript); respect target sites' terms. No RSS support. SQLite is meant for small scale.
 - Financial-signal bots: notification only, no profit guarantee; legal/regulatory requirements were not verified.

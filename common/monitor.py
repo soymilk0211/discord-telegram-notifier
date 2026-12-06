@@ -6,6 +6,7 @@ import hashlib
 import ipaddress
 import re
 import socket
+import time
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Callable
@@ -108,6 +109,20 @@ class MonitorDiff:
 
 MAX_BYTES = 2_000_000  # 單頁大小上限，避免被超大回應拖垮
 MAX_REDIRECTS = 3
+MAX_SECONDS = 30.0  # 單次抓取總時間上限（timeout 只管每次讀取，擋不住慢速滴送）
+
+
+def _is_public_ip(ip: str) -> bool:
+    """公開位址才放行；NAT64（64:ff9b::/96）與 IPv4-mapped 內嵌的 IPv4 也要是公開的。"""
+    addr = ipaddress.ip_address(ip)
+    if not addr.is_global:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address):
+        embedded = addr.ipv4_mapped or (
+            ipaddress.IPv4Address(addr.packed[-4:]) if addr in ipaddress.ip_network("64:ff9b::/96") else None)
+        if embedded is not None and not embedded.is_global:
+            return False
+    return True
 
 
 def _check_public_http_url(url: str) -> None:
@@ -120,7 +135,7 @@ def _check_public_http_url(url: str) -> None:
     except socket.gaierror as exc:
         raise ValueError(f"解析不到網址主機：{u.hostname}") from exc
     for info in infos:
-        if not ipaddress.ip_address(info[4][0]).is_global:
+        if not _is_public_ip(info[4][0]):
             raise ValueError(f"監控網址指向非公開位址（{u.hostname}），已拒絕")
 
 
@@ -136,8 +151,8 @@ class PageMonitor:
     ) -> None:
         """allow_private 只給本機假伺服器測試／demo 用；正式使用請保持 False。
 
-        shortcut: 檢查與實際連線各解析一次 DNS，擋不住 DNS rebinding；監控網址只來自設定檔，
-        若要接受不可信網址，請改在出口防火牆限制內網。
+        檢查與連線各解析一次 DNS，所以連線後會再核對實際對端 IP（擋 DNS rebinding）；
+        此時請求已送出但回應不會被讀取。若要接受不可信網址，仍建議在出口防火牆限制內網。
         """
         self._store = store
         self._fetcher = fetcher
@@ -148,6 +163,7 @@ class PageMonitor:
         if self._fetcher is not None:
             return self._fetcher(url)
         headers = {"User-Agent": "chat-bots-monitor/0.1"}
+        deadline = time.monotonic() + MAX_SECONDS
         for _ in range(MAX_REDIRECTS + 1):
             if self._allow_private:
                 if not url.lower().startswith(("http://", "https://")):
@@ -155,6 +171,8 @@ class PageMonitor:
             else:
                 _check_public_http_url(url)
             with httpx.stream("GET", url, headers=headers, timeout=self._timeout, follow_redirects=False) as r:
+                if not self._allow_private:
+                    self._check_peer(r)
                 if r.is_redirect and r.headers.get("location"):
                     url = urljoin(url, r.headers["location"])  # 每一跳都重新驗證
                     continue
@@ -162,10 +180,20 @@ class PageMonitor:
                 body = b""
                 for chunk in r.iter_bytes():
                     body += chunk
+                    if time.monotonic() > deadline:
+                        raise ValueError(f"頁面讀取超過 {MAX_SECONDS:g} 秒，已放棄")
                     if len(body) > MAX_BYTES:
                         raise ValueError(f"頁面超過 {MAX_BYTES // 1_000_000} MB 上限，已放棄")
                 return body.decode(r.encoding or "utf-8", errors="replace")
         raise ValueError("轉址次數過多")
+
+    @staticmethod
+    def _check_peer(response: httpx.Response) -> None:
+        """核對實際連上的 IP 是公開位址；拿不到就拒絕（寧可失敗也不放行）。"""
+        stream = response.extensions.get("network_stream")
+        peer = stream.get_extra_info("server_addr") if stream is not None else None
+        if not peer or not _is_public_ip(peer[0]):
+            raise ValueError("連線的實際位址不是公開 IP，已拒絕")
 
     def check(self, config: MonitorConfig) -> MonitorDiff:
         """Fetch the target URL, compare with stored snapshot, and persist the new snapshot."""

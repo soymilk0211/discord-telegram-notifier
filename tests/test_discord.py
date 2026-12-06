@@ -73,7 +73,7 @@ def test_webhook_gives_up_and_errors(monkeypatch):
     monkeypatch.setattr("discord_bot.webhook.time.sleep", lambda s: None)
     with pytest.raises(RuntimeError):
         send_webhook(URL, "hi", client=_client(lambda r: httpx.Response(429, json={"retry_after": 0})), max_retries=1)
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(httpx.HTTPError):
         send_webhook(URL, "hi", client=_client(lambda r: httpx.Response(404)))
 
 

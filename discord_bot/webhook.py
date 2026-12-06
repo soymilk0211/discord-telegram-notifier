@@ -64,7 +64,8 @@ def send_webhook(
                     wait = 1.0
                 time.sleep(min(wait, 30))
                 continue
-            r.raise_for_status()
+            if r.is_error:  # 不用 raise_for_status：它的訊息會帶出含 token 的完整網址
+                raise httpx.HTTPError(f"Discord Webhook 回應 HTTP {r.status_code}")
             return True
         raise RuntimeError("webhook rate limited, retries exhausted")
     finally:

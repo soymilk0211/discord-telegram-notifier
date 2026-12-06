@@ -59,8 +59,11 @@ async def dispatch_due_posts(
         post.last_sent_at = store.get_last_sent(post.post_id)
     done: list[str] = []
     for post in pick_due_posts(posts, now):
-        text = render_announcement(post.title, post.body, now)
-        await notify_topic(store, platform, post.topic, text, send, on_error)
+        try:
+            text = render_announcement(post.title, post.body, now)
+            await notify_topic(store, platform, post.topic, text, send, on_error)
+        except Exception as exc:  # noqa: BLE001 - 單一貼文壞掉不可讓整個排程停擺
+            log.warning("post %s failed: %s", post.post_id, type(exc).__name__)
         store.set_last_sent(post.post_id, now)
         post.last_sent_at = now
         done.append(post.post_id)

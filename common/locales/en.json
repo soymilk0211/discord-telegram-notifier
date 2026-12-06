@@ -33,6 +33,7 @@
   "tg.start": "Hi! I send announcements, price alerts and site updates.\nType \"subscribe\" or \"status\", or tap a button below to get started.",
   "tg.help": "Commands:\n/subscribe pick topics to follow\n/status see your subscriptions\n/language switch language\nOr just type: subscribe, unsubscribe, status, help, 中文\nAdmins: /broadcast <topic> <text>, /stats",
   "tg.pick_topics": "Tap a topic to subscribe or unsubscribe:",
+  "tg.admin_only": "In groups, only admins can change subscriptions or language.",
   "tg.bad_option": "That option isn't valid.",
   "tg.no_permission": "You don't have permission to do that.",
   "tg.stats": "Telegram subscriptions: {count}",
