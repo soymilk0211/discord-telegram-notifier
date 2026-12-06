@@ -1,0 +1,197 @@
+"""Website and price change monitoring utilities."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from dataclasses import dataclass
+from html.parser import HTMLParser
+from typing import Callable
+
+import httpx
+
+from .storage import SubscriptionStore
+
+
+class _TextExtractor(HTMLParser):
+    """Extract visible text from HTML, optionally scoped to an element id."""
+
+    def __init__(self, target_id: str | None = None) -> None:
+        super().__init__()
+        self._target_id = target_id
+        self._capture_depth = 0 if target_id else 1
+        self._skip_depth = 0
+        self._chunks: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag_lower = tag.lower()
+        if tag_lower in ("script", "style"):
+            self._skip_depth += 1
+            return
+        if self._target_id:
+            attr_dict = dict(attrs)
+            if self._capture_depth > 0:
+                self._capture_depth += 1
+            elif attr_dict.get("id") == self._target_id:
+                self._capture_depth = 1
+
+    def handle_endtag(self, tag: str) -> None:
+        tag_lower = tag.lower()
+        if tag_lower in ("script", "style") and self._skip_depth > 0:
+            self._skip_depth -= 1
+            return
+        if self._target_id and self._capture_depth > 0:
+            self._capture_depth -= 1
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth == 0 and self._capture_depth > 0:
+            cleaned = data.strip()
+            if cleaned:
+                self._chunks.append(cleaned)
+
+    def get_text(self) -> str:
+        return " ".join(self._chunks)
+
+
+def extract_text(html: str, element_id: str | None = None) -> str:
+    """Extract normalized visible text from HTML (whole page or a specific element id)."""
+    parser = _TextExtractor(target_id=element_id)
+    parser.feed(html)
+    parser.close()
+    return re.sub(r"\s+", " ", parser.get_text()).strip()
+
+
+def extract_price(text: str, pattern: str = r"(?:NT\$|\$)\s*([0-9][0-9,]*(?:\.[0-9]+)?)") -> float | None:
+    """Extract the first numeric price matching `pattern` from text or HTML."""
+    match = re.search(pattern, text)
+    if not match:
+        return None
+    raw_num = match.group(1).replace(",", "")
+    return float(raw_num)
+
+
+def _sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class MonitorConfig:
+    """Configuration for a single website or price monitor."""
+
+    monitor_id: str
+    label: str
+    url: str
+    topic: str = "site-updates"
+    element_id: str | None = None
+    price_pattern: str | None = None
+    max_price: float | None = None
+
+
+@dataclass(frozen=True)
+class MonitorDiff:
+    """Result of comparing a newly fetched page against the previous snapshot."""
+
+    monitor_id: str
+    label: str
+    url: str
+    changed: bool
+    is_initial: bool
+    old_value: str | None
+    new_value: str | None
+    old_hash: str | None
+    new_hash: str
+    threshold_triggered: bool = False
+
+
+class PageMonitor:
+    """Fetches a public web page, detects diffs against SQLite snapshots, and notifies."""
+
+    def __init__(
+        self,
+        store: SubscriptionStore,
+        fetcher: Callable[[str], str] | None = None,
+        timeout: float = 15.0,
+    ) -> None:
+        self._store = store
+        self._fetcher = fetcher
+        self._timeout = timeout
+
+    def fetch_html(self, url: str) -> str:
+        if self._fetcher is not None:
+            return self._fetcher(url)
+        if not url.lower().startswith(("http://", "https://")):
+            raise ValueError("monitor url must be http(s)")
+        headers = {"User-Agent": "chat-bots-monitor/0.1"}
+        response = httpx.get(url, headers=headers, timeout=self._timeout, follow_redirects=True)
+        response.raise_for_status()
+        return response.text
+
+    def check(self, config: MonitorConfig) -> MonitorDiff:
+        """Fetch the target URL, compare with stored snapshot, and persist the new snapshot."""
+        html = self.fetch_html(config.url)
+        extracted = extract_text(html, element_id=config.element_id)
+        observed_value: str = extracted
+        threshold_triggered = False
+
+        if config.price_pattern is not None:
+            price = extract_price(extracted, pattern=config.price_pattern)
+            if price is not None:
+                observed_value = f"{price:g}"
+                if config.max_price is not None and price <= config.max_price:
+                    threshold_triggered = True
+
+        new_hash = _sha256_text(observed_value)
+        previous = self._store.get_monitor_snapshot(config.monitor_id)
+
+        self._store.save_monitor_snapshot(
+            monitor_id=config.monitor_id,
+            url=config.url,
+            content_hash=new_hash,
+            extracted_value=observed_value,
+        )
+
+        if previous is None:
+            return MonitorDiff(
+                monitor_id=config.monitor_id,
+                label=config.label,
+                url=config.url,
+                changed=False,
+                is_initial=True,
+                old_value=None,
+                new_value=observed_value,
+                old_hash=None,
+                new_hash=new_hash,
+                threshold_triggered=threshold_triggered,
+            )
+
+        changed = previous.content_hash != new_hash
+        return MonitorDiff(
+            monitor_id=config.monitor_id,
+            label=config.label,
+            url=config.url,
+            changed=changed,
+            is_initial=False,
+            old_value=previous.extracted_value,
+            new_value=observed_value,
+            old_hash=previous.content_hash,
+            new_hash=new_hash,
+            threshold_triggered=threshold_triggered and changed,
+        )
+
+    def check_and_notify(
+        self,
+        config: MonitorConfig,
+        notifier: Callable[[MonitorDiff], None],
+        *,
+        notify_on_initial: bool = False,
+    ) -> MonitorDiff:
+        """Run `check` and invoke `notifier(diff)` when a relevant change is detected."""
+        diff = self.check(config)
+        should_notify = diff.changed or (notify_on_initial and diff.is_initial)
+        if config.max_price is not None and config.price_pattern is not None:
+            should_notify = diff.threshold_triggered or (
+                notify_on_initial and diff.is_initial and diff.threshold_triggered
+            )
+        if should_notify:
+            notifier(diff)
+        return diff

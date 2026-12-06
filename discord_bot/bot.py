@@ -1,0 +1,105 @@
+"""Discord bot：slash commands + 定時貼文 + 網站監控。只需 default intents（不需 Message Content）。"""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+import discord
+from discord import app_commands
+from discord.ext import tasks
+
+from common import (
+    DEFAULT_TOPICS, PageMonitor, SubscriptionStore, dispatch_due_posts, get_env,
+    load_env, load_jobs, run_monitors,
+)
+
+from . import handlers
+
+log = logging.getLogger(__name__)
+_CHOICES = [app_commands.Choice(name=t, value=t) for t in DEFAULT_TOPICS]
+
+
+class NotifyBot(discord.Client):
+    def __init__(self, store: SubscriptionStore, posts, monitors, guild_id: int | None = None):
+        super().__init__(intents=discord.Intents.default())
+        self.store, self.posts, self.monitors, self.guild_id = store, posts, monitors, guild_id
+        self.page_monitor = PageMonitor(store)
+        self.tree = app_commands.CommandTree(self)
+        self._register()
+
+    async def send_to_channel(self, target_id: str, text: str) -> None:
+        ch = self.get_channel(int(target_id)) or await self.fetch_channel(int(target_id))
+        # allowed_mentions=none：訊息內容不會觸發 @everyone
+        await ch.send(text[:2000], allowed_mentions=discord.AllowedMentions.none())
+
+    def _register(self) -> None:
+        # 訂閱／取消訂閱限「管理伺服器」權限（預設值，伺服器管理員可在整合設定調整），且只能在伺服器頻道用
+
+        @self.tree.command(name="ping", description="確認 bot 是否在線")
+        async def ping(i: discord.Interaction):
+            await i.response.send_message(handlers.ping(), ephemeral=True)
+
+        @app_commands.guild_only()
+        @app_commands.default_permissions(manage_guild=True)
+        @self.tree.command(name="subscribe", description="本頻道訂閱通知主題")
+        @app_commands.choices(topic=_CHOICES)
+        async def subscribe(i: discord.Interaction, topic: str):
+            await i.response.send_message(handlers.subscribe(self.store, i.channel_id, topic), ephemeral=True)
+
+        @app_commands.guild_only()
+        @app_commands.default_permissions(manage_guild=True)
+        @self.tree.command(name="unsubscribe", description="本頻道取消訂閱")
+        @app_commands.choices(topic=_CHOICES)
+        async def unsubscribe(i: discord.Interaction, topic: str):
+            await i.response.send_message(handlers.unsubscribe(self.store, i.channel_id, topic), ephemeral=True)
+
+        @self.tree.command(name="status", description="查看本頻道訂閱狀態")
+        async def status(i: discord.Interaction):
+            await i.response.send_message(handlers.status(self.store, i.channel_id), ephemeral=True)
+
+    async def setup_hook(self) -> None:
+        if self.guild_id:  # 指定測試伺服器：指令同步立即生效
+            g = discord.Object(id=self.guild_id)
+            self.tree.copy_global_to(guild=g)
+            await self.tree.sync(guild=g)
+        else:
+            await self.tree.sync()
+        self.post_loop.start()
+        if self.monitors:
+            self.monitor_loop.start()
+
+    @tasks.loop(minutes=1)
+    async def post_loop(self):
+        await dispatch_due_posts(self.store, handlers.PLATFORM, self.posts, datetime.now(ZoneInfo("UTC")), self.send_to_channel)
+
+    @tasks.loop(minutes=5)
+    async def monitor_loop(self):
+        await run_monitors(self.store, handlers.PLATFORM, self.page_monitor, self.monitors, self.send_to_channel)
+
+    @post_loop.before_loop
+    @monitor_loop.before_loop
+    async def _wait(self):
+        await self.wait_until_ready()
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO)
+    load_env()
+    token = get_env("DISCORD_BOT_TOKEN")
+    if not token:
+        raise SystemExit("請先設定 DISCORD_BOT_TOKEN（見 .env.example）")
+    posts, monitors = load_jobs(get_env("BOT_JOBS_FILE", "jobs.json")) if _exists() else ([], [])
+    store = SubscriptionStore(get_env("BOT_DB_PATH", "./data/bots.db"))
+    gid = get_env("DISCORD_GUILD_ID")
+    NotifyBot(store, posts, monitors, int(gid) if gid else None).run(token)
+
+
+def _exists() -> bool:
+    from pathlib import Path
+    return Path(get_env("BOT_JOBS_FILE", "jobs.json")).is_file()
+
+
+if __name__ == "__main__":
+    main()

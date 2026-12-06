@@ -1,0 +1,11 @@
+{
+  "posts": [
+    {"id": "daily-hello", "topic": "daily", "title": "每日公告", "body": "這是範例公告（虛構內容）。", "daily_hhmm": "09:00"},
+    {"id": "hourly-tip", "topic": "daily", "title": "每小時提醒", "body": "範例提醒。", "interval_minutes": 60, "enabled": false}
+  ],
+  "monitors": [
+    {"id": "example-price", "label": "範例商品", "url": "https://example.com/item", "topic": "price-alert",
+     "price_pattern": "NT\\$\\s*([0-9,]+)", "max_price": 1000},
+    {"id": "example-notice", "label": "範例公告頁", "url": "https://example.com/news", "topic": "site-updates", "element_id": "latest"}
+  ]
+}
