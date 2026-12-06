@@ -40,9 +40,10 @@ class LLMConfig:
     base_url: str = ""
     model: str = ""
     api_key: str = ""
-    timeout: float = 8.0
+    timeout: float = 3.0
     max_input_chars: int = 200
     rate_limit_per_min: int = 5
+    global_rate_limit_per_min: int = 60  # 所有使用者合計，控制 API 費用上限
 
     @classmethod
     def from_env(cls) -> "LLMConfig":
@@ -57,9 +58,10 @@ class LLMConfig:
             base_url=get_env("LLM_BASE_URL").rstrip("/"),
             model=get_env("LLM_MODEL"),
             api_key=get_env("LLM_API_KEY"),
-            timeout=num("LLM_TIMEOUT_SECONDS", "8", float),
+            timeout=num("LLM_TIMEOUT_SECONDS", "3", float),
             max_input_chars=num("LLM_MAX_INPUT_CHARS", "200", int),
             rate_limit_per_min=num("LLM_RATE_LIMIT_PER_MIN", "5", int),
+            global_rate_limit_per_min=num("LLM_GLOBAL_RATE_LIMIT_PER_MIN", "60", int),
         )
 
     def check(self) -> None:
@@ -137,6 +139,7 @@ class LLMFallback:
         self.provider = provider or (OpenAICompatProvider(cfg) if cfg.enabled else None)
         self._clock = clock
         self._calls: dict[str, deque[float]] = defaultdict(deque)
+        self._global: deque[float] = deque()
 
     def _allow(self, user_key: str) -> bool:
         now = self._clock()
@@ -146,9 +149,12 @@ class LLMFallback:
         q = self._calls[user_key]
         while q and now - q[0] >= 60:
             q.popleft()
-        if len(q) >= self.cfg.rate_limit_per_min:
+        while self._global and now - self._global[0] >= 60:
+            self._global.popleft()
+        if len(q) >= self.cfg.rate_limit_per_min or len(self._global) >= self.cfg.global_rate_limit_per_min:
             return False
         q.append(now)
+        self._global.append(now)
         return True
 
     async def classify(self, user_key: str, text: str) -> Classification | None:

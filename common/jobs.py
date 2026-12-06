@@ -81,5 +81,7 @@ def load_jobs(path: str | Path) -> tuple[list[ScheduledPost], list[MonitorConfig
         raise ValueError(f"{path} 缺少必填欄位 {exc}（貼文需要 id／title／body，監控需要 id／url）。") from exc
     except OSError as exc:
         raise ValueError(f"讀不到 {path}：{exc.strerror}") from exc
+    except (re.error, OverflowError) as exc:
+        raise ValueError(f"{path} 內的設定值無法使用（price_pattern 不是合法正規式，或 interval_minutes 數字過大）：{exc}") from exc
     except (TypeError, AttributeError) as exc:
         raise ValueError(f"{path} 格式不對（posts／monitors 應為物件陣列）。可對照 jobs.example.json。") from exc

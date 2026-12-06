@@ -138,6 +138,7 @@ async def test_llm_rate_limit_state_is_pruned():
     now = [0.0]
     cfg = LLMConfig(enabled=True, base_url="https://x.example/v1", model="m", api_key="k")
     llm = LLMFallback(cfg, provider=_Provider('{"intent":"help","lang":"en"}'), clock=lambda: now[0])
+    llm.cfg = LLMConfig(**{**cfg.__dict__, "global_rate_limit_per_min": 10**6})
     for i in range(1100):
         await llm.classify(str(i), "hello")
     now[0] = 120.0

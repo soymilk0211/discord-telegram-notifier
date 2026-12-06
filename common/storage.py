@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 from dataclasses import dataclass
@@ -53,6 +54,11 @@ class SubscriptionStore:
         else:
             Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
+        if self._shared_conn is None:
+            try:
+                os.chmod(self._db_path, 0o600)  # 訂閱者 chat id 只給本帳號讀
+            except OSError:
+                pass
 
     def _open_connection(self) -> sqlite3.Connection:
         # check_same_thread=False：監控會在 asyncio.to_thread 內存取；檔案 DB 每次呼叫各開新連線，記憶體 DB 僅供測試／demo

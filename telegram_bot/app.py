@@ -19,11 +19,12 @@ from common import (
 from . import handlers as h
 
 log = logging.getLogger(__name__)
+_EXAMPLE_ADMIN_IDS = frozenset({100000001, 100000002})  # 舊版 .env.example 的佔位值，可能是真人帳號
 
 
 def build_application(token: str, store: SubscriptionStore, admin_chat_ids=frozenset(), posts=(), monitors=(),
                       i18n: I18n | None = None, llm: LLMFallback | None = None) -> Application:
-    app = Application.builder().token(token).build()
+    app = Application.builder().token(token).concurrent_updates(True).build()  # 一則慢處理（如 LLM）不卡住其他人
     app.bot_data.update(store=store, admin_chat_ids=frozenset(admin_chat_ids), posts=list(posts), monitors=list(monitors))
     app.bot_data.update(monitor=PageMonitor(store), i18n=i18n or I18n(), llm=llm)
     for name, fn in (("start", h.start), ("help", h.help_cmd), ("subscribe", h.subscribe),
@@ -55,8 +56,9 @@ def run(app: Application, mode: str, *, webhook_url: str = "", listen: str = "12
         u = urlparse(webhook_url)
         if u.scheme != "https" or not u.hostname or u.query or u.fragment:
             raise SystemExit("webhook 模式需要 https 的 TELEGRAM_WEBHOOK_URL（不含 ? 或 #），例：https://你的網域/telegram/webhook")
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", secret):
-            raise SystemExit("TELEGRAM_WEBHOOK_SECRET 必須是 1–256 字元，只能用英數、底線、連字號")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", secret) or "your" in secret.lower():
+            raise SystemExit("TELEGRAM_WEBHOOK_SECRET 必須是 32–256 字元的隨機字串（英數、底線、連字號），不能沿用範例值。"
+                             "產生方式：python3 -c \"import secrets;print(secrets.token_urlsafe(32))\"")
         # secret_token 讓 PTB 驗證 X-Telegram-Bot-Api-Secret-Token，擋掉偽造請求
         app.run_webhook(listen=listen, port=port, url_path=urlparse(webhook_url).path.lstrip("/"),
                         webhook_url=webhook_url, secret_token=secret)
@@ -83,6 +85,8 @@ def main() -> None:
         llm_cfg = LLMConfig.from_env()
         llm_cfg.check()
         admins = parse_int_set(get_env("TELEGRAM_ADMIN_CHAT_IDS"))
+        if admins & _EXAMPLE_ADMIN_IDS:
+            raise ValueError("TELEGRAM_ADMIN_CHAT_IDS 還是範例值，請改成你自己的 chat id（可傳訊息給 @userinfobot 查詢），或留空")
         port = int(get_env("TELEGRAM_WEBHOOK_PORT", "8443"))
     except ValueError as exc:
         raise SystemExit(f"設定有誤：{exc}") from exc

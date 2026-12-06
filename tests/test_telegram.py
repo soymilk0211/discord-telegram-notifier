@@ -109,8 +109,8 @@ def test_run_webhook_passes_secret(store, monkeypatch):
     app = tapp.build_application("123:fake", store)
     called = {}
     monkeypatch.setattr(tapp.Application, "run_webhook", lambda self, **kw: called.update(kw))
-    tapp.run(app, "webhook", webhook_url="https://bot.example.com/tg/hook", secret="s3cret", port=8443)
-    assert called["secret_token"] == "s3cret" and called["url_path"] == "tg/hook"
+    tapp.run(app, "webhook", webhook_url="https://bot.example.com/tg/hook", secret="s3cret" + "x" * 30, port=8443)
+    assert called["secret_token"] == "s3cret" + "x" * 30 and called["url_path"] == "tg/hook"
 
 
 # ---- 雙語 ----

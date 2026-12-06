@@ -6,6 +6,7 @@ import hashlib
 import ipaddress
 import re
 import socket
+import threading
 import time
 from dataclasses import dataclass
 from html.parser import HTMLParser
@@ -112,10 +113,14 @@ MAX_REDIRECTS = 3
 MAX_SECONDS = 30.0  # 單次抓取總時間上限（timeout 只管每次讀取，擋不住慢速滴送）
 
 
+# is_global 沒涵蓋的 IPv6 舊式區段：IPv4-compatible（::/96）與 site-local（fec0::/10）
+_EXTRA_NON_PUBLIC = tuple(ipaddress.ip_network(n) for n in ("::/96", "fec0::/10"))
+
+
 def _is_public_ip(ip: str) -> bool:
     """公開位址才放行；NAT64（64:ff9b::/96）與 IPv4-mapped 內嵌的 IPv4 也要是公開的。"""
     addr = ipaddress.ip_address(ip)
-    if not addr.is_global:
+    if not addr.is_global or any(addr in n for n in _EXTRA_NON_PUBLIC):
         return False
     if isinstance(addr, ipaddress.IPv6Address):
         embedded = addr.ipv4_mapped or (
@@ -164,13 +169,28 @@ class PageMonitor:
             return self._fetcher(url)
         headers = {"User-Agent": "chat-bots-monitor/0.1"}
         deadline = time.monotonic() + MAX_SECONDS
+        # 看門狗：標頭階段被慢速滴送時，httpx 的每次讀取 timeout 擋不住，所以到時直接關閉連線
+        with httpx.Client(timeout=self._timeout, follow_redirects=False) as client:
+            watchdog = threading.Timer(MAX_SECONDS, client.close)
+            watchdog.daemon = True
+            watchdog.start()
+            try:
+                return self._fetch(client, url, headers, deadline)
+            except (httpx.HTTPError, RuntimeError) as exc:
+                if time.monotonic() >= deadline:
+                    raise ValueError(f"頁面讀取超過 {MAX_SECONDS:g} 秒，已放棄") from exc
+                raise
+            finally:
+                watchdog.cancel()
+
+    def _fetch(self, client: httpx.Client, url: str, headers: dict, deadline: float) -> str:
         for _ in range(MAX_REDIRECTS + 1):
             if self._allow_private:
                 if not url.lower().startswith(("http://", "https://")):
                     raise ValueError("監控網址必須是 http(s)")
             else:
                 _check_public_http_url(url)
-            with httpx.stream("GET", url, headers=headers, timeout=self._timeout, follow_redirects=False) as r:
+            with client.stream("GET", url, headers=headers) as r:
                 if not self._allow_private:
                     self._check_peer(r)
                 if r.is_redirect and r.headers.get("location"):
